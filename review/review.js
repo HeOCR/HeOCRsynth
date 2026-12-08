@@ -5,7 +5,8 @@ const review = element("review");
 const sampleImage = element("image");
 const previous = element("previous");
 const next = element("next");
-const exportButton = element("export");
+const retry = element("retry");
+const pending = [];
 const choices = {
   correct: [...element("correct").querySelectorAll("button")],
   realism: [...element("realism").querySelectorAll("button")],
@@ -14,8 +15,7 @@ const token = /^[a-zA-Z0-9_-]{1,80}$/;
 const imagePath = /^images\/[a-zA-Z0-9_-]{1,100}\.(?:png|jpe?g|webp)$/;
 let round;
 let manifestSha;
-let storageKey;
-let storageAvailable = true;
+let saving = false;
 let index = 0;
 let imageReady = false;
 const ratings = new Map();
@@ -42,40 +42,84 @@ function finished(rating) {
     rating.realism >= 1 && rating.realism <= 5;
 }
 
-function storageFailed() {
-  storageAvailable = false;
-  element("saved").textContent = "Browser storage is unavailable. Export before closing this page.";
+function identity() {
+  return {schema: 1, round: round.id, manifest_sha256: manifestSha};
 }
 
-function restore() {
+async function post(change) {
+  const response = await fetch("ratings", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({...identity(), ...change}),
+    keepalive: true,
+  });
+  if (!response.ok) throw new Error("Rating was not saved");
+  return response.json();
+}
+
+async function restore() {
+  const response = await fetch("ratings", {cache: "no-store"});
+  if (!response.ok) throw new Error("Ratings are unavailable");
+  let saved = await response.json();
+  if (saved.round !== round.id || saved.manifest_sha256 !== manifestSha) {
+    throw new Error("Ratings belong to a different round");
+  }
+  // Import choices from an older page on this origin. The server keeps any
+  // fields it already has, including any edits made in another tab.
+  let legacy;
+  const storageKey = `heocr-review-v1:${round.id}:${manifestSha}`;
   try {
-    const saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
-    if (!saved) return;
-    for (const item of round.items) {
-      const rating = saved.ratings?.[item.id];
-      if (!rating) continue;
-      const fields = {};
-      if (typeof rating.correct === "boolean") fields.correct = rating.correct;
-      if (Number.isInteger(rating.realism) && rating.realism >= 1 && rating.realism <= 5) {
-        fields.realism = rating.realism;
+    legacy = JSON.parse(localStorage.getItem(storageKey) ?? "null");
+  } catch {
+    // The disk-backed review works when legacy browser storage is unavailable.
+  }
+  if (legacy) {
+    const oldRatings = round.items.flatMap(({id}) => {
+      const old = legacy.ratings?.[id];
+      const row = {id};
+      if (typeof old?.correct === "boolean") row.correct = old.correct;
+      if (Number.isInteger(old?.realism) && old.realism >= 1 && old.realism <= 5) {
+        row.realism = old.realism;
       }
-      if (Object.keys(fields).length) ratings.set(item.id, fields);
+      return Object.keys(row).length > 1 ? [row] : [];
+    });
+    if (oldRatings.length) {
+      const position = Number.isInteger(legacy.index) && legacy.index >= 0 && legacy.index <= round.items.length
+        ? legacy.index : 0;
+      saved = await post({legacy: oldRatings, index: position});
+      try {
+        localStorage.removeItem(storageKey);
+      } catch {
+        // The import is idempotent if browser storage remains read-only.
+      }
     }
-    if (Number.isInteger(saved.index) && saved.index >= 0 && saved.index <= round.items.length) {
-      index = saved.index;
+  }
+  index = saved.index;
+  for (const {id, ...rating} of saved.ratings) ratings.set(id, rating);
+}
+
+async function flush() {
+  if (saving || !pending.length) return;
+  saving = true;
+  retry.hidden = true;
+  element("saved").textContent = "Saving…";
+  try {
+    while (pending.length) {
+      await post(pending[0]);
+      pending.shift();
     }
+    element("saved").textContent = "Saved";
   } catch {
-    storageFailed();
+    element("saved").textContent = "Changes could not be saved. Retry before closing this page.";
+    retry.hidden = false;
+  } finally {
+    saving = false;
   }
 }
 
-function save() {
-  if (!storageAvailable) return;
-  try {
-    localStorage.setItem(storageKey, JSON.stringify({index, ratings: Object.fromEntries(ratings)}));
-  } catch {
-    storageFailed();
-  }
+function save(change) {
+  pending.push(change);
+  void flush();
 }
 
 function showError(message) {
@@ -95,7 +139,6 @@ function refreshControls() {
   previous.disabled = index === 0;
   next.disabled = !imageReady || !finished(rating);
   next.textContent = index === round.items.length - 1 ? "Finish" : "Next";
-  exportButton.disabled = count === 0;
   for (const [field, buttons] of Object.entries(choices)) {
     for (const button of buttons) {
       const selected = field === "correct" ? button.dataset.value === "yes" : Number(button.dataset.value);
@@ -122,7 +165,7 @@ function render() {
 function move(offset) {
   if ((offset < 0 && index === 0) || (offset > 0 && next.disabled)) return;
   index += offset;
-  save();
+  save({index});
   render();
   const heading = document.querySelector(index === round.items.length ? "#complete h2" : "h1");
   heading.tabIndex = -1;
@@ -133,7 +176,7 @@ function rate(field, value) {
   if (!imageReady || !round.items[index]) return;
   const {id} = round.items[index];
   ratings.set(id, {...ratings.get(id), [field]: value});
-  save();
+  save({change: {id, [field]: value}});
   refreshControls();
 }
 
@@ -169,22 +212,11 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-exportButton.addEventListener("click", () => {
-  const data = {
-    schema: 1,
-    round: round.id,
-    manifest_sha256: manifestSha,
-    ratings: round.items.flatMap(({id}) => {
-      const rating = ratings.get(id);
-      return finished(rating) ? [{id, ...rating}] : [];
-    }),
-  };
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + "\n"], {type: "application/json"}));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `heocr-${round.id}-ratings.json`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+retry.addEventListener("click", flush);
+window.addEventListener("beforeunload", (event) => {
+  if (!pending.length) return;
+  event.preventDefault();
+  event.returnValue = "";
 });
 
 async function load() {
@@ -195,14 +227,13 @@ async function load() {
     round = validateRound(JSON.parse(new TextDecoder().decode(bytes)));
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     manifestSha = [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join("");
-    storageKey = `heocr-review-v1:${round.id}:${manifestSha}`;
-    restore();
+    await restore();
     element("meter").hidden = false;
     element("tools").hidden = false;
     render();
   } catch {
     element("progress").textContent = "Round unavailable";
-    showError("Open the round from a private HTTPS or local server with its round.json and images.");
+    showError("Open the round with its private review server.");
   }
 }
 
