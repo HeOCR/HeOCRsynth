@@ -39,3 +39,13 @@ Train each stage with `python3 -m hwgen.train {vae,style,generator} --help`. Sta
 Use `python3 -m hwgen.sample --help` to sample with the generator and both parent checkpoints. Its pinned target JSONL contains `id`, `text`, and a list of `reference_ids` from the approved style reference manifest. This produces a candidate manifest and PNGs. Run the OCR and diversity filters before building the private review bundle from the selected rows.
 
 `python3 -m hwgen.filter image-list --help` writes the image-only JSONL roster for the pinned HeOCR line reader. Keep the roster digest with the reader model and its predictions. `python3 -m hwgen.filter select --help` matches the resulting `{id, text}` predictions to the exact images and applies mark-sensitive CER, file deduplication and caps per target and reference group. It writes a private audit of each decision and a manifest the review bundle builder accepts. Perceptual similarity and nearest-neighbor review remain separate checks before production generation.
+
+## Synthetic form emblem
+
+`hwgen.form_emblem.draw_almond_branch` draws the apps-x CC0 vector on a ReportLab canvas. Pass the lower-left corner of the square in PDF points, its size, and the caller's ink colour.
+
+```python
+from hwgen.form_emblem import draw_almond_branch
+
+draw_almond_branch(canvas, 40, 750, size=37, color=ink)
+```
