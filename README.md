@@ -1,5 +1,7 @@
 # HeOCRsynth
 
+**🌐 Website: [heocr.org](https://heocr.org)**
+
 ## Handwriting review
 
 Use the private review page to rate a batch of generated Hebrew or Yiddish lines. It displays each image beside its target text. The reviewer answers Yes or No for correctness and assigns realism from 1 to 5. The local server saves each change to disk with the round ID, manifest SHA-256 and sample ID.
